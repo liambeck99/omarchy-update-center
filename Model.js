@@ -252,14 +252,6 @@ function notificationBody(now, lastUpdate, pending) {
   return plural(pending, "update") + " waiting · last updated " + ago(now, lastUpdate) + ". Click to update."
 }
 
-// Flags for bin/update-all: which kinds of update are actually waiting.
-// Single-quote a word for a shell. The update command passes through a shell
-// more than once (the launcher re-reads its arguments), so callers quote once
-// per shell; this keeps a plugin path with spaces or quotes intact.
-function shellQuote(s) {
-  return "'" + String(s).replace(/'/g, "'\\''") + "'"
-}
-
 // What bin/update-all should run for what's waiting. Plugins and Flatpak have
 // their own steps; everything else is covered by omarchy-update (--system).
 // With a tab other than All, only that tab's step.
@@ -344,7 +336,7 @@ if (typeof module !== "undefined") {
     SOURCES: SOURCES, parseStatus: parseStatus, mergeStatus: mergeStatus, groups: groups,
     pendingCount: pendingCount, groupSummary: groupSummary, reminderCount: reminderCount, hasErrors: hasErrors, shouldNotify: shouldNotify, skipList: skipList, reminderPlan: reminderPlan,
     duration: duration, ago: ago, when: when, headline: headline, reminderRow: reminderRow,
-    notificationBody: notificationBody, tooltip: tooltip, updateArgs: updateArgs, shellQuote: shellQuote,
+    notificationBody: notificationBody, tooltip: tooltip, updateArgs: updateArgs,
     displayName: displayName,
     TABS: TABS, findTab: findTab, tabs: tabs, tabGroups: tabGroups, tabPending: tabPending, tabUpdateArgs: tabUpdateArgs,
     tabLabel: tabLabel, singleSource: singleSource

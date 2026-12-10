@@ -2,11 +2,14 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import "Model.js" as Model
+import "ServiceModel.js" as Logic
 import "ServiceLink.js" as ServiceLink
 
 // The shell makes one widget (Panel.qml) per monitor but one service, so the
 // work that must happen once lives here: the checks and their timers, the busy
-// probe, the reminder and its state file, and the IPC target.
+// probe, the reminder and its state file, and the IPC target. This file holds
+// the state and the wiring; the decisions are in ServiceModel.js, tested
+// directly.
 Scope {
   id: root
 
@@ -25,7 +28,7 @@ Scope {
 
   // What a panel tab's button runs: only that tab's step of update-all.
   function updateCommandFor(tabKey) {
-    return "omarchy-launch-floating-terminal-with-presentation " + Model.shellQuote(Model.shellQuote(root.updateScript)) + " " + Model.tabUpdateArgs(root.status, tabKey).join(" ")
+    return Logic.updateCommand(root.updateScript, Model.tabUpdateArgs(root.status, tabKey))
   }
 
   // The shell gives the bar entry's settings to the widgets only, so they pass
@@ -68,16 +71,17 @@ Scope {
 
   // Every caller (each monitor's panel, the timers, IPC) shares one run.
   function check() {
-    if (statusProc.running) return
+    var command = Logic.checkCommand(statusProc.running, root.statusScript, root.skip)
+    if (!command) return
     root.checking = true
     root.lastCheckStartedAt = Date.now() / 1000
-    statusProc.command = root.skip === "" ? [root.statusScript] : [root.statusScript, "--skip", root.skip]
+    statusProc.command = command
     statusProc.running = true
   }
 
   // Opening the panel checks again, but not more than every couple of minutes.
   function checkIfStale() {
-    if (Date.now() / 1000 - root.lastCheckStartedAt > 120) check()
+    if (Logic.isStale(Date.now() / 1000, root.lastCheckStartedAt)) check()
   }
 
   // an update button was pressed in a panel.
@@ -97,51 +101,33 @@ Scope {
   }
 
   function evaluateReminder() {
-    if (!root.status || !root.reminderStateLoaded || root.busy) return
+    if (!Logic.canRemind(root.status, root.reminderStateLoaded, root.busy)) return
     root.now = Date.now() / 1000
     // Due, and a check that just worked found something to remind about.
     if (!Model.shouldNotify(root.plan, root.status)) return
 
-    Quickshell.execDetached([
-      "omarchy-notification-send", "-g", "", "-u", "normal",
-      "Time to update",
-      Model.notificationBody(root.now, root.lastUpdate, root.pending),
-      "--exec", "omarchy-launch-floating-terminal-with-presentation", Model.shellQuote(root.updateScript)
-    ].concat(root.updateArgs))
+    var body = Model.notificationBody(root.now, root.lastUpdate, root.pending)
+    Quickshell.execDetached(Logic.reminderCommand(body, root.updateScript, root.updateArgs))
     rememberReminder(Math.floor(root.now))
   }
 
   function rememberReminder(at) {
     root.lastReminderAt = at
-    saveProc.command = ["sh", "-c", 'mkdir -p "$1" && printf \'{"lastReminderAt":%s}\\n\' "$2" > "$1/state.json"', "sh", root.stateDir, String(at)]
+    saveProc.command = Logic.saveReminderCommand(root.stateDir, at)
     saveProc.running = true
   }
 
   function loadReminderState(text) {
-    try {
-      var state = JSON.parse(String(text || "{}"))
-      root.lastReminderAt = typeof state.lastReminderAt === "number" ? state.lastReminderAt : null
-    } catch (e) {
-      root.lastReminderAt = null
-    }
+    root.lastReminderAt = Logic.parseReminderState(text)
     root.reminderStateLoaded = true
     evaluateReminder()
   }
 
   function applyBusy(text) {
-    var wasBusy = root.busy
-    var isBusy = false
-    try { isBusy = JSON.parse(String(text || "{}")).busy === true } catch (e) {}
-    root.busy = isBusy
-
-    if (wasBusy && !isBusy) {
-      // An update just finished (from here, a terminal, or anywhere else).
-      root.awaitingUpdate = false
-      check()
-    } else if (root.awaitingUpdate && !isBusy && Date.now() / 1000 - root.awaitingSince > 120) {
-      // The terminal never took the update lock; stop polling fast.
-      root.awaitingUpdate = false
-    }
+    var next = Logic.afterBusy(root, Logic.parseBusy(text), Date.now() / 1000)
+    root.busy = next.busy
+    root.awaitingUpdate = next.awaitingUpdate
+    if (next.check) check()
   }
 
   onSkipChanged: if (root.status) check()
@@ -183,10 +169,10 @@ Scope {
   }
 
   // First check shortly after login, once the network has had a moment.
-  Timer { interval: 45000; running: root.configured; onTriggered: root.check() }
+  Timer { interval: Logic.FIRST_CHECK_DELAY; running: root.configured; onTriggered: root.check() }
 
   Timer {
-    interval: root.checkIntervalHours * 3600 * 1000
+    interval: Logic.checkInterval(root.checkIntervalHours)
     running: root.configured
     repeat: true
     onTriggered: root.check()
@@ -196,7 +182,7 @@ Scope {
   // asks right away on load: updating plugins (Update Center included)
   // reloads this plugin mid-update, and it should say "Updating…" at once.
   Timer {
-    interval: root.awaitingUpdate || root.busy ? 3000 : 60000
+    interval: Logic.busyPollInterval(root.awaitingUpdate, root.busy)
     running: true
     repeat: true
     triggeredOnStart: true
@@ -205,5 +191,5 @@ Scope {
 
   // Reminders are due at a moment, not on a check; look every ten minutes
   // using the last result, no network needed.
-  Timer { interval: 600000; running: true; repeat: true; onTriggered: root.evaluateReminder() }
+  Timer { interval: Logic.REMINDER_LOOK_EVERY; running: true; repeat: true; onTriggered: root.evaluateReminder() }
 }

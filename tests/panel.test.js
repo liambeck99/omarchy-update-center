@@ -15,6 +15,34 @@ describe("Panel wiring", () => {
     expect(timer[0]).toMatch(/triggeredOnStart:\s*true/)
   })
 
+  test("the service's checks wait for the panel's settings", () => {
+    // No check runs a switched-off source: both check timers wait for configure().
+    const timers = service.match(/Timer \{[^{}]*root\.check\(\)[^{}]*\}/g)
+    expect(timers).toHaveLength(2)
+    for (const t of timers) expect(t).toMatch(/running:\s*root\.configured/)
+    expect(service).toMatch(/function configure\(settings\)[\s\S]*?root\.configured = true/)
+  })
+
+  test("the service makes its decisions in ServiceModel.js", () => {
+    expect(service).toMatch(/import "ServiceModel\.js" as Logic/)
+    expect(service).toMatch(/Logic\.checkCommand\(statusProc\.running, root\.statusScript, root\.skip\)\s*if \(!command\) return/)
+    expect(service).toMatch(/if \(Logic\.isStale\(/)
+    expect(service).toMatch(/Logic\.afterBusy\(root, Logic\.parseBusy\(text\)/)
+    expect(service).toMatch(/if \(!Logic\.canRemind\(root\.status, root\.reminderStateLoaded, root\.busy\)\) return/)
+    expect(service).toMatch(/root\.lastReminderAt = Logic\.parseReminderState\(text\)/)
+    expect(service).toMatch(/interval: Logic\.busyPollInterval\(root\.awaitingUpdate, root\.busy\)/)
+    expect(service).toMatch(/Component\.onCompleted: ServiceLink\.register\(root\)/)
+    expect(service).toMatch(/Component\.onDestruction: ServiceLink\.unregister\(root\)/)
+  })
+
+  test("a widget uses the shell's service, else the one in ServiceLink.js, and configures it", () => {
+    expect(qml).toMatch(/readonly property var service: shellService \|\| linkedService/)
+    expect(qml).toMatch(/ServiceLink\.subscribe\(root\.serviceListener\)/)
+    expect(qml).toMatch(/Component\.onDestruction: ServiceLink\.unsubscribe\(root\.serviceListener\)/)
+    expect(qml).toMatch(/onServiceChanged: configureService\(\)/)
+    expect(qml).toMatch(/onServiceSettingsChanged: configureService\(\)/)
+  })
+
   test("the reminder plan counts without plugins", () => {
     for (const file of [qml, service]) {
       expect(file).toMatch(/Model\.reminderPlan\(now, lastUpdate, lastReminderAt, remindable,/)

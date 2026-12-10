@@ -18,12 +18,15 @@ Scope {
   readonly property string statusScript: pluginDir + "bin/update-center-status"
   readonly property string stateDir: Quickshell.env("HOME") + "/.local/state/liambeck99.update-center"
   readonly property string updateScript: pluginDir + "bin/update-all"
-  // With nothing pending (no reminder fires then) fall back to a plain system update.
-  readonly property var updateArgs: {
-    var a = Model.updateArgs(status)
-    return a.length > 0 ? a : ["--system"]
+  // Everything waiting. With nothing pending (no reminder fires then) fall
+  // back to a plain system update.
+  readonly property var updateArgs: Model.tabUpdateArgs(status, "all")
+  readonly property string updateCommand: updateCommandFor("all")
+
+  // What a panel tab's button runs: only that tab's step of update-all.
+  function updateCommandFor(tabKey) {
+    return "omarchy-launch-floating-terminal-with-presentation " + Model.shellQuote(Model.shellQuote(root.updateScript)) + " " + Model.tabUpdateArgs(root.status, tabKey).join(" ")
   }
-  readonly property string updateCommand: "omarchy-launch-floating-terminal-with-presentation " + Model.shellQuote(Model.shellQuote(updateScript)) + " " + updateArgs.join(" ")
 
   // The shell gives the bar entry's settings to the widgets only, so they pass
   // them in with configure(). The timers wait for them, so no check runs a
@@ -40,7 +43,7 @@ Scope {
   property real lastCheckStartedAt: 0
   property var lastReminderAt: null
   property bool reminderStateLoaded: false
-  // Set by "Update now" (expectUpdate): poll the update lock quickly until the
+  // Set by an update button (expectUpdate): poll the update lock quickly until the
   // update starts and finishes, then check again.
   property bool awaitingUpdate: false
   property real awaitingSince: 0
@@ -77,7 +80,7 @@ Scope {
     if (Date.now() / 1000 - root.lastCheckStartedAt > 120) check()
   }
 
-  // "Update now" was pressed in a panel.
+  // an update button was pressed in a panel.
   function expectUpdate() {
     root.awaitingUpdate = true
     root.awaitingSince = Date.now() / 1000

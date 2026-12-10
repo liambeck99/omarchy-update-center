@@ -12,8 +12,9 @@ Most update indicators alert you whenever something new appears. Update Center s
 - **Panel** (left-click):
   - your status, and when you last ran a full system upgrade
   - when the next reminder is due
+  - pending updates in tabs: **All**, **System** (system packages, AUR, mise and Omarchy, which `omarchy-update` updates together), **Flatpak** and **Plugins**. A tab shows while its source is switched on and installed, even with nothing waiting. `h` / `l` or the arrow keys switch tabs
   - pending updates per source, which you can expand to see each package's old → new version. Plugins show the name from their manifest (hover it for the plugin's id). Click a plugin's name to open its new commits on GitHub (or its repo page on other hosts), or an AUR package's name to open its AUR page
-  - when it last checked, and an **Update now** button that opens the same floating `omarchy-update` terminal as the Omarchy menu
+  - when it last checked, and a button for the selected tab: **Update All**, **Run omarchy-update**, **Update Flatpak** or **Update Plugins**. Each opens a floating terminal, like `omarchy-update` from the Omarchy menu. So you can install a security fix right away and review plugin and Flatpak changes later
 - **Right-click:** check now.
 - **Reminder:** a notification once your last full upgrade is older than 7 days *and* updates are waiting. It repeats daily until you update, and clicking it starts the update. Nothing is waiting? No reminder. Shell plugins show in the panel and the count, but never trigger a reminder on their own.
 
@@ -90,8 +91,8 @@ Everything is read-only and needs no root:
 - **System:** `checkupdates`, which syncs into a separate copy of the package database and never touches your real one. Update Center keeps its own copy in `~/.cache/liambeck99.update-center/checkup-db` instead of sharing `checkupdates`' default one in `/tmp`: Omarchy's own update check uses that one, and when both check at once, one fails with "Cannot fetch updates". Two checks of Update Center's own take turns on its copy.
 - **AUR:** `yay -Qua`.
 - **mise:** `mise outdated`, with the same release-age override `omarchy-update` uses, so counts match what an update would install. Lazy tools that were never installed aren't counted, because `mise up` skips them; they download the first time you run them.
-- **Flatpak:** `flatpak remote-ls --updates`, across system and user installations. Runtimes rebuilt without a version change show as "new build". `omarchy-update` doesn't update Flatpak apps, so **Update now** runs `flatpak update` itself.
-- **Plugins:** `git fetch origin HEAD` in each git-managed plugin, as `omarchy plugin update` does. Fetching only updates the plugin's git metadata, not its files. Only what **Update now** can clear is counted. `omarchy plugin update` only fast-forwards, from `origin`, so Update Center does a dry run of that same fast-forward (it changes nothing), and a plugin it can't update is listed with a note but isn't counted as waiting, in the badge or in the Plugins row:
+- **Flatpak:** `flatpak remote-ls --updates`, across system and user installations. Runtimes rebuilt without a version change show as "new build". `omarchy-update` doesn't update Flatpak apps, so Update Center runs `flatpak update` itself.
+- **Plugins:** `git fetch origin HEAD` in each git-managed plugin, as `omarchy plugin update` does. Fetching only updates the plugin's git metadata, not its files. Only what **Update Plugins** can clear is counted. `omarchy plugin update` only fast-forwards, from `origin`, so Update Center does a dry run of that same fast-forward (it changes nothing), and a plugin it can't update is listed with a note but isn't counted as waiting, in the badge or in the Plugins row:
   - "has commits not on upstream": your own commits, or upstream rewrote its history
   - "has local edits": uncommitted edits to files the update changes
   - "local files in the way": untracked files with the same name as files the update adds
@@ -105,7 +106,7 @@ Checks run 45 seconds after login, every `checkIntervalHours`, when you open the
 
 With more than one monitor, every bar shows the widget, but the checks, the reminder and the `omarchy-shell` commands below run once, in the plugin's service (`Service.qml`). This also works under a replacement bar (a plugin of kind `bar`), whose widgets find the service through `ServiceLink.js`.
 
-**Update now** and the reminder run `bin/update-all`, which only updates the kinds of update that are waiting. It holds Omarchy's update lock for the whole run, runs `omarchy-plugin-update` first (it shows each plugin's changes and asks before applying them), then `flatpak update` (it lists the changes and asks too), then `omarchy-update`. When only plugins or Flatpak apps are waiting, it doesn't start a system upgrade.
+**Update All** and the reminder run `bin/update-all`, which only updates the kinds of update that are waiting. The other tabs' buttons run only their own step of it (`--system`, `--flatpak` or `--plugins`). It holds Omarchy's update lock for the whole run, runs `omarchy-plugin-update` first (it shows each plugin's changes and asks before applying them), then `flatpak update` (it lists the changes and asks too), then `omarchy-update`. When only plugins or Flatpak apps are waiting, it doesn't start a system upgrade.
 
 A source that fails to check (for example, while you're offline) shows its error and keeps its previous results. Those results never trigger a reminder, since they may already be installed, but the failure doesn't hold back a reminder for updates the other sources just found: a plugin whose repo is gone, or a broken Flatpak remote, won't silence reminders for system updates.
 

@@ -182,6 +182,65 @@ describe("updateArgs", () => {
   })
 })
 
+describe("tabs", () => {
+  const source = (packages, extra) => ({ enabled: true, available: true, ok: true, error: "", packages, ...extra })
+  const pkg = [{ name: "x", from: "1", to: "2" }]
+  const status = (sources) => ({
+    sources: { system: source([]), aur: source([]), mise: source([]), flatpak: source([]), omarchy: source([]), plugins: source([]), ...sources },
+  })
+  const keys = (s) => Model.tabs(s).map((t) => t.key)
+
+  test("every tab shows while its source is on and installed, even with nothing waiting", () => {
+    expect(keys(status({}))).toEqual(["all", "system", "flatpak", "plugins"])
+  })
+  test("a tab whose sources are off or not installed is hidden; All always shows", () => {
+    const s = status({ flatpak: source([], { available: false }), plugins: source([], { enabled: false }) })
+    expect(keys(s)).toEqual(["all", "system"])
+    expect(keys(null)).toEqual(["all"])
+  })
+  test("System stays while any of system, AUR, mise or Omarchy is on", () => {
+    const off = { enabled: false }
+    const s = status({ system: source([], off), aur: source([], off), omarchy: source([], off) })
+    expect(keys(s)).toContain("system")
+    expect(keys(status({ system: source([], off), aur: source([], off), mise: source([], off), omarchy: source([], off) }))).not.toContain("system")
+  })
+  test("each tab lists its own sources; All lists every one", () => {
+    const s = status({})
+    expect(Model.tabGroups(s, "system").map((g) => g.key)).toEqual(["system", "aur", "mise", "omarchy"])
+    expect(Model.tabGroups(s, "flatpak").map((g) => g.key)).toEqual(["flatpak"])
+    expect(Model.tabGroups(s, "all").length).toBe(6)
+  })
+  test("each tab counts only its own updates", () => {
+    const s = status({ aur: source(pkg), flatpak: source(pkg), plugins: source(pkg) })
+    expect(Model.tabPending(s, "all")).toBe(3)
+    expect(Model.tabPending(s, "system")).toBe(1)
+    expect(Model.tabPending(s, "flatpak")).toBe(1)
+  })
+  test("a tab's button runs only that tab's step", () => {
+    const s = status({ aur: source(pkg), flatpak: source(pkg), plugins: source(pkg) })
+    expect(Model.tabUpdateArgs(s, "all")).toEqual(["--system", "--plugins", "--flatpak"])
+    expect(Model.tabUpdateArgs(s, "system")).toEqual(["--system"])
+    expect(Model.tabUpdateArgs(s, "flatpak")).toEqual(["--flatpak"])
+    expect(Model.tabUpdateArgs(s, "plugins")).toEqual(["--plugins"])
+  })
+  test("with nothing waiting, a tab still runs its own step, and All the system update", () => {
+    const s = status({})
+    expect(Model.tabUpdateArgs(s, "all")).toEqual(["--system"])
+    expect(Model.tabUpdateArgs(s, "plugins")).toEqual(["--plugins"])
+    expect(Model.tabUpdateArgs(s, "flatpak")).toEqual(["--flatpak"])
+  })
+  test("a tab's label carries its count only when something is waiting", () => {
+    const s = status({ aur: source(pkg), mise: source(pkg), plugins: source(pkg) })
+    expect(Model.tabs(s).map((t) => Model.tabLabel(s, t))).toEqual(["All 3", "System 2", "Flatpak", "Plugins 1"])
+  })
+  test("only Flatpak and Plugins are single-source tabs", () => {
+    expect(Model.TABS.filter(Model.singleSource).map((t) => t.key)).toEqual(["flatpak", "plugins"])
+  })
+  test("button labels", () => {
+    expect(Model.TABS.map((t) => t.button)).toEqual(["Update All", "Run omarchy-update", "Update Flatpak", "Update Plugins"])
+  })
+})
+
 describe("shell plugins", () => {
   const source = (packages) => ({ enabled: true, available: true, ok: true, error: "", packages })
   const pkg = (name, extra = {}) => ({ name, from: "1", to: "2", ...extra })

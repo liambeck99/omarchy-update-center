@@ -1,168 +1,169 @@
 import { describe, expect, test } from "bun:test"
-import { readFileSync } from "node:fs"
+import { mkdtempSync, readFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 const Model = require("../Model.js")
+const Logic = require("../ServiceModel.js")
 
-// Service.qml and Panel.qml need the shell to run, but their properties,
-// functions and handlers are plain JavaScript: these lift them out of the
-// files and run them against stand-ins for the shell's objects.
-const read = file => readFileSync(join(import.meta.dir, "..", file), "utf8")
-const ID = "liambeck99.update-center"
-const NOW = Math.floor(Date.now() / 1000)
+// The service's decisions live in ServiceModel.js and are tested here
+// directly; Service.qml only holds the state and wires them to timers and
+// processes (its wiring is checked in panel.test.js).
 
-const overdueStatus = JSON.stringify({
-  checkedAt: NOW,
-  lastUpdate: NOW - 10 * 86400,
-  busy: false,
-  sources: { system: { enabled: true, available: true, ok: true, error: "", packages: [{ name: "linux", from: "1-1", to: "2-1" }] } },
+const NOW = 1_800_000_000
+const SCRIPT = "/plugins/liambeck99.update-center/bin/update-center-status"
+
+describe("checks", () => {
+  test("a request while a check runs joins it instead of starting another", () => {
+    // Every monitor's panel, the timers and IPC call check(); one run serves all.
+    expect(Logic.checkCommand(true, SCRIPT, "")).toBeNull()
+    expect(Logic.checkCommand(false, SCRIPT, "")).toEqual([SCRIPT])
+  })
+  test("switched-off sources are passed on to the status script", () => {
+    expect(Logic.checkCommand(false, SCRIPT, "aur,plugins")).toEqual([SCRIPT, "--skip", "aur,plugins"])
+  })
+  test("opening the panel checks again only once the last check is a couple of minutes old", () => {
+    expect(Logic.isStale(NOW, NOW - 60)).toBe(false)
+    expect(Logic.isStale(NOW, NOW - 120)).toBe(false)
+    expect(Logic.isStale(NOW, NOW - 121)).toBe(true)
+    // Never checked yet.
+    expect(Logic.isStale(NOW, 0)).toBe(true)
+  })
+  test("the background check runs every checkIntervalHours, never more often than hourly", () => {
+    expect(Logic.checkInterval(6)).toBe(6 * 3600 * 1000)
+    expect(Logic.checkInterval(0)).toBe(3600 * 1000)
+  })
 })
 
-// One QML engine: one copy of ServiceLink.js (a .pragma library) for every
-// file, and the notifications sent.
-function engine() {
-  const link = read("ServiceLink.js").replace(".pragma library", "")
-  const env = {
-    Model,
-    ServiceLink: new Function(`${link}\nreturn { current, register, unregister, subscribe, unsubscribe }`)(),
-    Qt: { resolvedUrl: () => `file:///plugins/${ID}/` },
-    notifications: [],
-    Quickshell: {
-      env: () => "/home/me",
-      execDetached: argv => { if (argv[0] === "omarchy-notification-send") env.notifications.push(argv) },
-    },
-  }
-  return env
-}
+describe("busy probe", () => {
+  const idle = { busy: false, awaitingUpdate: false, awaitingSince: 0 }
 
-// A QML root object: properties, bindings as getters, functions and handlers.
-// settle() runs the onXChanged handlers whose property changed.
-const QmlObject = {}
-function instantiate(env, qml, locals = {}, base = {}) {
-  const root = Object.assign(Object.create(QmlObject), base)
-  locals.root = root
-  const run = code => new Function("env", "locals", "root", `with (env) with (locals) with (root) { ${code} }`)(env, locals, root)
-  const lines = qml.split("\n")
-  const handlers = {}
-  for (let i = 0; i < lines.length; i++) {
-    const m = lines[i].match(/^ {2}(?:(readonly )?property \w+ (\w+)|(Component\.on\w+|on\w+Changed)): (.*)$/)
-    if (!m) continue
-    let expr = m[4]
-    if (/\{$/.test(expr)) {
-      while (!/^ {2}\}\)?$/.test(lines[i])) expr += "\n" + lines[++i]
-      expr = expr.replace(/^ {2}\}/m, "}")
-    }
-    const body = expr.startsWith("{") ? `(function() ${expr})()` : `(${expr})`
-    if (m[3]) handlers[m[3]] = () => run(body)
-    else if (m[1]) Object.defineProperty(root, m[2], { get: () => run(`return ${body}`) })
-    else root[m[2]] = run(`return ${body}`)
-  }
-  for (const [, name, args, body] of qml.matchAll(/^ {2}function (\w+)\(([^)]*)\) \{([\s\S]*?)\n {2}\}$/gm)) {
-    root[name] = run(`return function(${args}) {${body}\n}`)
-  }
-
-  // Bindings rebuild plain objects, so those compare by content.
-  const value = name => {
-    const v = root[name]
-    return v && Object.getPrototypeOf(v) === Object.prototype ? JSON.stringify(v) : v
-  }
-  const watched = Object.keys(handlers).filter(h => h.startsWith("on")).map(h => [h, h[2].toLowerCase() + h.slice(3, -7)])
-  const seen = Object.fromEntries(watched.map(([, name]) => [name, value(name)]))
-  root.settle = () => {
-    for (let changed = true; changed;) {
-      changed = false
-      for (const [handler, name] of watched) {
-        if (value(name) === seen[name]) continue
-        seen[name] = value(name)
-        handlers[handler]()
-        changed = true
-      }
-    }
-  }
-  root.destroy = () => handlers["Component.onDestruction"]?.()
-  handlers["Component.onCompleted"]?.()
-  root.settle()
-  return root
-}
-
-// Counts every time the code starts it.
-const fakeProcess = () => ({
-  starts: 0,
-  on: false,
-  get running() { return this.on },
-  set running(on) { if (on) this.starts++; this.on = on },
+  test("reads the probe's answer, treating junk as not busy", () => {
+    expect(Logic.parseBusy('{"busy":true}')).toBe(true)
+    expect(Logic.parseBusy('{"busy":false}')).toBe(false)
+    expect(Logic.parseBusy("")).toBe(false)
+    expect(Logic.parseBusy("not json")).toBe(false)
+    expect(Logic.parseBusy("null")).toBe(false)
+  })
+  test("polls fast while an update is expected or running, else once a minute", () => {
+    expect(Logic.busyPollInterval(false, false)).toBe(Logic.BUSY_POLL_SLOW)
+    expect(Logic.busyPollInterval(true, false)).toBe(Logic.BUSY_POLL_FAST)
+    expect(Logic.busyPollInterval(false, true)).toBe(Logic.BUSY_POLL_FAST)
+  })
+  test("an update that finishes, started anywhere, triggers a check and stops the fast poll", () => {
+    const running = { busy: true, awaitingUpdate: true, awaitingSince: NOW - 30 }
+    expect(Logic.afterBusy(running, false, NOW)).toEqual({ busy: false, awaitingUpdate: false, check: true })
+    // From a terminal, with no panel button pressed.
+    expect(Logic.afterBusy({ ...running, awaitingUpdate: false }, false, NOW).check).toBe(true)
+  })
+  test("an update starting shows as busy without a check", () => {
+    const awaiting = { busy: false, awaitingUpdate: true, awaitingSince: NOW - 5 }
+    expect(Logic.afterBusy(awaiting, true, NOW)).toEqual({ busy: true, awaitingUpdate: true, check: false })
+    expect(Logic.afterBusy(idle, true, NOW)).toEqual({ busy: true, awaitingUpdate: false, check: false })
+  })
+  test("keeps waiting for a pressed update to start, but gives up after two minutes", () => {
+    const pressed = at => ({ busy: false, awaitingUpdate: true, awaitingSince: at })
+    expect(Logic.afterBusy(pressed(NOW - 60), false, NOW).awaitingUpdate).toBe(true)
+    expect(Logic.afterBusy(pressed(NOW - 121), false, NOW)).toEqual({ busy: false, awaitingUpdate: false, check: false })
+  })
+  test("nothing happening changes nothing", () => {
+    expect(Logic.afterBusy(idle, false, NOW)).toEqual({ busy: false, awaitingUpdate: false, check: false })
+  })
 })
 
-function createService(env) {
-  const procs = { statusProc: fakeProcess(), busyProc: fakeProcess(), saveProc: fakeProcess() }
-  const service = Object.assign(instantiate(env, read("Service.qml"), procs), procs)
-  service.loadReminderState("") // no state file yet
-  return service
-}
+describe("reminder", () => {
+  const status = {
+    checkedAt: NOW,
+    lastUpdate: NOW - 10 * 86400,
+    busy: false,
+    sources: { system: { enabled: true, available: true, ok: true, error: "", packages: [{ name: "linux", from: "1-1", to: "2-1" }] } },
+  }
+  const plan = lastReminderAt => Model.reminderPlan(NOW, status.lastUpdate, lastReminderAt, Model.reminderCount(status), 7, 24)
 
-// A monitor's widget. A replacement bar's shell answers serviceFor() with null.
-function createWidget(env, { serviceFor = () => null, settings = {} } = {}) {
-  return instantiate(env, read("Panel.qml"), {}, {
-    bar: { shell: { serviceFor }, run() {} },
-    moduleName: ID,
-    settings,
-    opened: false,
-    setting(name, fallback) { return this.settings[name] ?? fallback },
-    close() { this.opened = false },
+  test("reads the last reminder from the state file, treating anything else as none", () => {
+    expect(Logic.parseReminderState('{"lastReminderAt":1700000000}')).toBe(1700000000)
+    expect(Logic.parseReminderState("")).toBeNull()
+    expect(Logic.parseReminderState("{}")).toBeNull()
+    expect(Logic.parseReminderState('{"lastReminderAt":"yesterday"}')).toBeNull()
+    expect(Logic.parseReminderState("not json")).toBeNull()
+    expect(Logic.parseReminderState("null")).toBeNull()
   })
-}
-
-function finishCheck(service) {
-  service.statusProc.running = false
-  service.applyStatus(overdueStatus)
-}
-
-describe("one service for every monitor", () => {
-  test("two widgets cause one check and one reminder", () => {
-    const env = engine()
-    const service = createService(env)
-    const widgets = [1, 2].map(() => createWidget(env, { serviceFor: id => (id === ID ? service : null) }))
-    // Both panels open, and one gets a right-click.
-    for (const widget of widgets) {
-      widget.opened = true
-      widget.settle()
-    }
-    widgets[1].check()
-    expect(service.statusProc.starts).toBe(1)
-
-    finishCheck(service)
-    for (const widget of widgets) expect(widget.overdue).toBe(true)
-    service.evaluateReminder() // the ten-minute look finds it already sent
-    expect(env.notifications).toHaveLength(1)
+  test("waits for a result and the state file, and stays quiet during an update", () => {
+    expect(Logic.canRemind(status, true, false)).toBe(true)
+    expect(Logic.canRemind(null, true, false)).toBe(false)
+    // Until the state file is read, a restart could repeat the last reminder.
+    expect(Logic.canRemind(status, false, false)).toBe(false)
+    expect(Logic.canRemind(status, true, true)).toBe(false)
   })
+  test("sends once: after it's remembered, the next look holds off", () => {
+    expect(Model.shouldNotify(plan(null), status)).toBe(true)
+    expect(Model.shouldNotify(plan(NOW), status)).toBe(false)
+  })
+  test("the notification runs the full update when clicked", () => {
+    const body = Model.notificationBody(NOW, status.lastUpdate, 1)
+    const argv = Logic.reminderCommand(body, "/p/bin/update-all", ["--system", "--plugins"])
+    expect(argv.slice(0, 7)).toEqual(["omarchy-notification-send", "-g", "", "-u", "normal", "Time to update", body])
+    expect(argv.slice(7)).toEqual(["--exec", "omarchy-launch-floating-terminal-with-presentation", "'/p/bin/update-all'", "--system", "--plugins"])
+  })
+  test("remembers when it was sent in the state dir, read back the same way", () => {
+    const dir = join(mkdtempSync(join(tmpdir(), "update-center-")), "state's dir")
+    const argv = Logic.saveReminderCommand(dir, 1700000000)
+    const p = Bun.spawnSync(argv)
+    expect(p.exitCode).toBe(0)
+    expect(Logic.parseReminderState(readFileSync(join(dir, "state.json"), "utf8"))).toBe(1700000000)
+  })
+})
 
-  test("under a replacement bar the widget follows the service through ServiceLink.js", () => {
-    const env = engine()
-    const widget = createWidget(env, { settings: { checkAur: false } })
-    expect(widget.service).toBeNull()
+describe("update command", () => {
+  test("opens the floating terminal on update-all with the given flags", () => {
+    expect(Logic.updateCommand("/p/bin/update-all", ["--flatpak"]))
+      .toBe("omarchy-launch-floating-terminal-with-presentation ''\\''/p/bin/update-all'\\''' --flatpak")
+  })
+  test("shellQuote survives one shell per quoting, spaces and quotes included", () => {
+    const path = "/home/o'brien/my plugins/bin/update-all"
+    const once = Bun.spawnSync(["bash", "-c", "printf %s " + Logic.shellQuote(path)]).stdout.toString()
+    expect(once).toBe(path)
+    const twice = Logic.shellQuote(Logic.shellQuote(path))
+    const unwrapped = Bun.spawnSync(["bash", "-c", "printf %s " + twice]).stdout.toString()
+    const final = Bun.spawnSync(["bash", "-c", "printf %s " + unwrapped]).stdout.toString()
+    expect(final).toBe(path)
+  })
+})
 
-    // A service that loads later is picked up and gets the widget's settings.
-    const first = createService(env)
-    widget.settle()
-    expect(widget.service).toBe(first)
-    expect(first.configured).toBe(true)
-    expect(first.skip).toBe("aur")
-    widget.check()
-    finishCheck(first)
-    expect(widget.pending).toBe(1)
+// ServiceLink.js is a .pragma library: one copy per QML engine, shared by the
+// service and every monitor's widget. Each test loads a fresh copy.
+function link() {
+  const code = readFileSync(join(import.meta.dir, "../ServiceLink.js"), "utf8").replace(/^\.pragma library$/m, "")
+  return new Function(`${code}\nreturn { current, register, unregister, subscribe, unsubscribe }`)()
+}
 
-    // A reload: the new service may load before the old one goes away.
-    const second = createService(env)
-    first.destroy()
-    widget.settle()
-    expect(widget.service).toBe(second)
-    expect(second.configured).toBe(true)
-
-    // Without a service the widget shows nothing checked and doesn't throw.
-    second.destroy()
-    widget.settle()
-    expect(widget.service).toBeNull()
-    expect(widget.pending).toBe(0)
-    widget.check()
-    widget.updateNow()
+describe("ServiceLink", () => {
+  test("a widget that subscribes follows a service that loads later and goes away", () => {
+    const l = link()
+    const seen = []
+    l.subscribe(s => seen.push(s))
+    expect(l.current()).toBeNull()
+    const service = { id: 1 }
+    l.register(service)
+    expect(l.current()).toBe(service)
+    l.unregister(service)
+    expect(l.current()).toBeNull()
+    expect(seen).toEqual([service, null])
+  })
+  test("on a reload the new service may load first; the old one going away doesn't clear it", () => {
+    const l = link()
+    const first = { id: 1 }, second = { id: 2 }
+    l.register(first)
+    l.register(second)
+    l.unregister(first)
+    expect(l.current()).toBe(second)
+  })
+  test("an unsubscribed widget hears nothing more", () => {
+    const l = link()
+    const seen = []
+    const listener = s => seen.push(s)
+    l.subscribe(listener)
+    l.unsubscribe(listener)
+    l.register({ id: 1 })
+    expect(seen).toEqual([])
   })
 })

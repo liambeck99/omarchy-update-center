@@ -104,7 +104,7 @@ Everything is read-only and needs no root:
 
 Checks run 45 seconds after login, every `checkIntervalHours`, when you open the panel (at most every two minutes), and after updates. The time of the last reminder is kept in `~/.local/state/liambeck99.update-center/state.json`, so restarting the shell doesn't repeat a reminder.
 
-With more than one monitor, every bar shows the widget, but the checks, the reminder and the `omarchy-shell` commands below run once, in the plugin's service (`Service.qml`). This also works under a replacement bar (a plugin of kind `bar`), whose widgets find the service through `ServiceLink.js`.
+With more than one monitor, every bar shows the widget, but the checks, the reminder and the `omarchy-shell` commands below run once, in the plugin's service (`Service.qml`, with its decisions in `ServiceModel.js`). This also works under a replacement bar (a plugin of kind `bar`), whose widgets find the service through `ServiceLink.js`.
 
 **Update All** and the reminder run `bin/update-all`, which only updates the kinds of update that are waiting. The other tabs' buttons run only their own step of it (`--system`, `--flatpak` or `--plugins`). It holds Omarchy's update lock for the whole run, runs `omarchy-plugin-update` first (it shows each plugin's changes and asks before applying them), then `flatpak update` (it lists the changes and asks too), then `omarchy-update`. When only plugins or Flatpak apps are waiting, it doesn't start a system upgrade.
 
@@ -128,7 +128,7 @@ bin/update-center-status | jq  # what the panel sees
 
 CI runs the tests, [ShellCheck](https://www.shellcheck.net) on `bin/` and `tests/stubs/`, and `omarchy-plugin-validate` on every pull request. Changes reach `main` only through a pull request with a passing check.
 
-Saving files under `~/.config/omarchy/plugins/` hot-reloads the plugin, but the shell can keep the previously compiled QML and `Model.js`. If a change doesn't show up, run `omarchy-restart-shell`.
+Saving files under `~/.config/omarchy/plugins/` hot-reloads the plugin, but the shell can keep the previously compiled QML and JavaScript (`Model.js`, `ServiceModel.js`). If a change doesn't show up, run `omarchy-restart-shell`.
 
 ## License
 

@@ -10,6 +10,16 @@ var SOURCES = [
   { key: "plugins", label: "Plugins", setting: "checkPlugins" }
 ]
 
+// The panel's tabs, in order. Each one but All is one step of bin/update-all:
+// omarchy-update covers system packages, AUR, mise and Omarchy together, so
+// they share the System tab and can't be updated apart.
+var TABS = [
+  { key: "all", label: "All", button: "Update All" },
+  { key: "system", label: "System", button: "Run omarchy-update", flag: "--system", sources: ["system", "aur", "mise", "omarchy"] },
+  { key: "flatpak", label: "Flatpak", button: "Update Flatpak", flag: "--flatpak", sources: ["flatpak"] },
+  { key: "plugins", label: "Plugins", button: "Update Plugins", flag: "--plugins", sources: ["plugins"] }
+]
+
 var DAY = 86400
 var HOUR = 3600
 
@@ -58,7 +68,7 @@ function groups(status) {
       fresh: source.ok === true,
       error: source.error || "",
       packages: packages,
-      // What the group row shows: only what Update now can clear.
+      // What the group row shows: only what an update can clear.
       count: countUpdatable(packages)
     })
   }
@@ -73,7 +83,7 @@ function displayName(pkg) {
   return typeof pkg.name === "string" ? pkg.name : ""
 }
 
-// Whether "Update now" can apply a listed update. omarchy-plugin-update only
+// Whether an update can apply a listed update. omarchy-plugin-update only
 // fast-forwards, from origin, so a plugin with commits upstream doesn't have,
 // local files the update would overwrite, or no origin remote is listed with a
 // note but never counts as waiting.
@@ -87,7 +97,7 @@ function countUpdatable(packages) {
   return n
 }
 
-// The waiting total behind the bar count, the headline and "Update now".
+// The waiting total behind the bar count, the headline and "Update All".
 function pendingCount(status) {
   var rows = groups(status)
   var total = 0
@@ -95,7 +105,7 @@ function pendingCount(status) {
   return total
 }
 
-// The group row's number, next to its label. Listed plugins that Update now
+// The group row's number, next to its label. Listed plugins that an update
 // can't clear show as 0, matching the badge.
 function groupSummary(group) {
   var n = group.packages.length > 0 ? String(group.count) : ""
@@ -252,8 +262,9 @@ function shellQuote(s) {
 
 // What bin/update-all should run for what's waiting. Plugins and Flatpak have
 // their own steps; everything else is covered by omarchy-update (--system).
-function updateArgs(status) {
-  var rows = groups(status)
+// With a tab other than All, only that tab's step.
+function updateArgs(status, tabKey) {
+  var rows = tabGroups(status, tabKey)
   var system = false, plugins = false, flatpak = false
   for (var i = 0; i < rows.length; i++) {
     if (rows[i].count === 0) continue
@@ -268,6 +279,61 @@ function updateArgs(status) {
   return args
 }
 
+function findTab(key) {
+  for (var i = 0; i < TABS.length; i++) if (TABS[i].key === key) return TABS[i]
+  return TABS[0]
+}
+
+// The tabs to show: All, then each tab with a source that's switched on and
+// installed, whether or not it has anything waiting, so a missing tab always
+// means the source is off or absent, never that the panel lost it.
+function tabs(status) {
+  var rows = groups(status)
+  var shown = []
+  for (var i = 0; i < TABS.length; i++) {
+    var tab = TABS[i]
+    var present = !tab.sources
+    for (var j = 0; !present && j < rows.length; j++) present = tab.sources.indexOf(rows[j].key) >= 0
+    if (present) shown.push(tab)
+  }
+  return shown
+}
+
+// The groups a tab lists; All (or an unknown key) lists every one.
+function tabGroups(status, tabKey) {
+  var tab = findTab(tabKey)
+  var rows = groups(status)
+  if (!tab.sources) return rows
+  return rows.filter(function(row) { return tab.sources.indexOf(row.key) >= 0 })
+}
+
+function tabPending(status, tabKey) {
+  var rows = tabGroups(status, tabKey)
+  var total = 0
+  for (var i = 0; i < rows.length; i++) total += rows[i].count
+  return total
+}
+
+// A tab's name, with how many updates it has waiting when there are any.
+function tabLabel(status, tab) {
+  var n = tabPending(status, tab.key)
+  return n > 0 ? tab.label + " " + n : tab.label
+}
+
+// Whether a tab holds a single source (Flatpak, Plugins): it lists that
+// source's packages straight away, with no group row repeating its name.
+function singleSource(tab) {
+  return !!(tab && tab.sources && tab.sources.length === 1)
+}
+
+// What a tab's button runs when nothing in it is waiting: its own step, and
+// for All the system update, as "Update now" did before the tabs.
+function tabUpdateArgs(status, tabKey) {
+  var args = updateArgs(status, tabKey)
+  if (args.length > 0) return args
+  return [findTab(tabKey).flag || "--system"]
+}
+
 function tooltip(plan, pending, busy) {
   if (busy) return "Updating…"
   return headline(plan, pending)
@@ -279,6 +345,8 @@ if (typeof module !== "undefined") {
     pendingCount: pendingCount, groupSummary: groupSummary, reminderCount: reminderCount, hasErrors: hasErrors, shouldNotify: shouldNotify, skipList: skipList, reminderPlan: reminderPlan,
     duration: duration, ago: ago, when: when, headline: headline, reminderRow: reminderRow,
     notificationBody: notificationBody, tooltip: tooltip, updateArgs: updateArgs, shellQuote: shellQuote,
-    displayName: displayName
+    displayName: displayName,
+    TABS: TABS, findTab: findTab, tabs: tabs, tabGroups: tabGroups, tabPending: tabPending, tabUpdateArgs: tabUpdateArgs,
+    tabLabel: tabLabel, singleSource: singleSource
   }
 }

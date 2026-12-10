@@ -52,6 +52,17 @@ Panel {
 
   readonly property var groups: Model.groups(status)
   readonly property int pending: Model.pendingCount(status)
+
+  // The tab picked in the panel. It opens on All, and falls back to it when
+  // the picked tab's sources are switched off.
+  property string selectedTab: "all"
+  readonly property var tabs: Model.tabs(status)
+  readonly property var tab: {
+    for (var i = 0; i < tabs.length; i++) if (tabs[i].key === selectedTab) return tabs[i]
+    return tabs[0]
+  }
+  readonly property var tabGroups: Model.tabGroups(status, tab.key)
+  readonly property int tabPending: Model.tabPending(status, tab.key)
   // Plugins count in the badge but never make the reminder fire.
   readonly property int remindable: Model.reminderCount(status)
   readonly property var lastUpdate: status ? status.lastUpdate : null
@@ -71,12 +82,22 @@ Panel {
     if (root.service) root.service.check()
   }
 
+  // Runs the selected tab's update: everything on All, else only its step.
   function updateNow() {
     if (root.busy || !root.service) return
-    if (root.bar) root.bar.run(root.service.updateCommand)
-    else Quickshell.execDetached(["sh", "-c", root.service.updateCommand])
+    var command = root.service.updateCommandFor(root.tab.key)
+    if (root.bar) root.bar.run(command)
+    else Quickshell.execDetached(["sh", "-c", command])
     root.service.expectUpdate()
     close()
+  }
+
+  // h / l and the arrow keys walk the tabs.
+  function moveTab(dx) {
+    var i = 0
+    while (i < root.tabs.length && root.tabs[i].key !== root.tab.key) i++
+    var next = Math.max(0, Math.min(root.tabs.length - 1, i + dx))
+    root.selectedTab = root.tabs[next].key
   }
 
   function toggleGroup(key) {
@@ -97,6 +118,7 @@ Panel {
 
   onOpenedChanged: {
     if (!opened) return
+    root.selectedTab = "all"
     root.now = Date.now() / 1000
     if (root.service) root.service.checkIfStale()
   }
@@ -179,6 +201,7 @@ Panel {
       anchors.fill: parent
       onActivateRequested: root.updateNow()
       onCloseRequested: root.close()
+      onMoveRequested: function(dx, dy) { if (dx !== 0) root.moveTab(dx) }
       onTabRequested: function(direction) { root.switchPanel(direction) }
 
       Column {
@@ -272,19 +295,27 @@ Panel {
 
         PanelSeparator { foreground: root.foreground }
 
-        // ---------- Pending updates, per source ----------
+        // ---------- Pending updates, per tab and source ----------
         Column {
           width: parent.width
           spacing: Style.space(4)
 
-          PanelSectionHeader {
-            text: "PENDING"
+          ButtonGroup {
+            id: tabRow
+            focusable: false
+            spacing: Style.space(6)
+            options: root.tabs.map(function(t) { return { value: t.key, label: Model.tabLabel(root.status, t) } })
+            value: root.tab.key
             foreground: root.foreground
             fontFamily: root.fontFamily
+            fontSize: Style.font.bodySmall
+            onChanged: function(v) { root.selectedTab = v }
           }
 
+          Item { width: 1; height: Style.space(4) }
+
           Text {
-            visible: root.groups.length === 0
+            visible: root.tabGroups.length === 0
             width: parent.width
             text: root.status ? "Every source is switched off in settings." : "Looking for updates…"
             color: root.muted
@@ -294,18 +325,23 @@ Panel {
           }
 
           Repeater {
-            model: root.groups
+            model: root.tabGroups
 
             Column {
               id: group
               required property var modelData
               readonly property bool canExpand: modelData.packages.length > 0
-              readonly property bool isOpen: canExpand && root.expanded[modelData.key] === true
+              // A single-source tab (Flatpak, Plugins) drops the group row:
+              // the tab already names it, so its packages show straight away.
+              readonly property bool single: Model.singleSource(root.tab)
+              readonly property bool isOpen: canExpand && (single || root.expanded[modelData.key] === true)
+              readonly property real indent: single ? Style.space(4) : Style.space(22)
               readonly property int shown: Math.min(modelData.packages.length, 15)
               width: parent.width
               spacing: Style.space(2)
 
               Rectangle {
+                visible: !group.single
                 width: parent.width
                 implicitHeight: groupRow.implicitHeight + Style.space(8)
                 radius: Style.space(4)
@@ -361,11 +397,20 @@ Panel {
                 }
               }
 
+              Text {
+                visible: group.single && group.modelData.packages.length === 0 && group.modelData.ok
+                leftPadding: group.indent
+                text: "Up to date"
+                color: root.muted
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+              }
+
               // The reason a source couldn't be checked, in full.
               Text {
                 visible: !group.modelData.ok && group.modelData.error !== ""
                 width: parent.width
-                leftPadding: Style.space(22)
+                leftPadding: group.indent
                 rightPadding: Style.space(4)
                 wrapMode: Text.Wrap
                 maximumLineCount: 3
@@ -385,7 +430,7 @@ Panel {
                   required property var modelData
                   width: group.width
                   spacing: Style.space(8)
-                  leftPadding: Style.space(22)
+                  leftPadding: group.indent
 
                   Text {
                     id: pkgName
@@ -395,7 +440,7 @@ Panel {
                     // A plugin shows the name from its manifest; its folder id
                     // is the tooltip.
                     readonly property bool hasTitle: text !== modelData.name
-                    width: Math.min(implicitWidth, (group.width - Style.space(22)) * 0.5)
+                    width: Math.min(implicitWidth, (group.width - group.indent) * 0.5)
                     elide: Text.ElideRight
                     textFormat: Text.PlainText
                     text: Model.displayName(modelData)
@@ -425,7 +470,7 @@ Panel {
                   }
 
                   Text {
-                    width: group.width - Style.space(22) - pkgName.width - parent.spacing - Style.space(4)
+                    width: group.width - group.indent - pkgName.width - parent.spacing - Style.space(4)
                     horizontalAlignment: Text.AlignRight
                     elide: Text.ElideMiddle
                     textFormat: Text.PlainText
@@ -439,7 +484,7 @@ Panel {
 
               Text {
                 visible: group.isOpen && group.modelData.packages.length > group.shown
-                leftPadding: Style.space(22)
+                leftPadding: group.indent
                 text: "and " + (group.modelData.packages.length - group.shown) + " more"
                 color: root.muted
                 font.family: root.fontFamily
@@ -472,13 +517,14 @@ Panel {
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             iconText: ""
-            text: root.busy ? "Updating…" : "Update now"
-            tooltipText: root.busy ? "An update is already running" : "Update everything listed"
+            text: root.busy ? "Updating…" : root.tab.button
+            tooltipText: root.busy ? "An update is already running"
+              : (root.tab.key === "all" ? "Update everything listed" : "Update only what's on this tab")
             fontSize: Style.font.bodySmall
             foreground: root.foreground
             fontFamily: root.fontFamily
             bordered: true
-            active: root.pending > 0 && !root.busy
+            active: root.tabPending > 0 && !root.busy
             opacity: root.busy ? 0.5 : 1
             onClicked: root.updateNow()
           }

@@ -48,6 +48,24 @@ describe("Panel wiring", () => {
     expect(fn[0]).not.toMatch(/hasErrors/)
   })
 
+  test("the panel lists, counts and updates the selected tab only", () => {
+    expect(qml).toMatch(/model: root\.tabGroups\n/)
+    expect(qml).toMatch(/var command = root\.service\.updateCommandFor\(root\.tab\.key\)/)
+    expect(qml).toMatch(/text: root\.busy \? "Updating…" : root\.tab\.button/)
+    expect(qml).toMatch(/active: root\.tabPending > 0 && !root\.busy/)
+    expect(service).toMatch(/function updateCommandFor\(tabKey\)[\s\S]*?Model\.tabUpdateArgs\(root\.status, tabKey\)/)
+  })
+
+  test("a single-source tab drops the group row and lists its packages open", () => {
+    expect(qml).toMatch(/readonly property bool single: Model\.singleSource\(root\.tab\)/)
+    expect(qml).toMatch(/isOpen: canExpand && \(single \|\| root\.expanded\[modelData\.key\] === true\)/)
+    expect(qml).toMatch(/Rectangle \{\s*visible: !group\.single/)
+  })
+
+  test("the panel opens on All", () => {
+    expect(qml).toMatch(/onOpenedChanged: \{\s*if \(!opened\) return\s*root\.selectedTab = "all"/)
+  })
+
   test("group rows show the model's count, not every listed package", () => {
     expect(qml).toMatch(/text: Model\.groupSummary\(group\.modelData\)/)
     expect(qml).not.toMatch(/String\(g\.packages\.length\)/)
